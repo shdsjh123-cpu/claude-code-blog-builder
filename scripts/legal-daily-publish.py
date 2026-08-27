@@ -74,7 +74,7 @@ def _fetch_existing_corpus(conn: sqlite3.Connection, exclude_id: int) -> list[di
     최소 스키마(예: 옛 테스트 DB)에서도 이 조회가 깨지지 않아야 하기 때문.
     """
     rows = conn.execute(
-        "SELECT * FROM curated_posts WHERE status='published' AND id != ?",
+        "SELECT * FROM curated_posts WHERE status='published' AND id != ? ORDER BY id ASC",
         (exclude_id,),
     ).fetchall()
     out = []
@@ -207,8 +207,12 @@ def main() -> None:
             return
 
     # 1) 비축(scheduled) 큐에서 가장 오래된 1편
+    # SELECT * 를 쓰는 이유: meta_description 은 프리플라이트 후보에 반드시 실려야
+    # 하지만(과거엔 컬럼 목록에서 누락돼 항상 빈 문자열로 취급됐다 — 회귀 버그),
+    # meta_description 이 없는 최소 스키마(예: 옛 테스트 DB)에서도 이 조회가
+    # 깨지지 않아야 한다(_fetch_existing_corpus 와 동일한 이유, 위 참조).
     row = conn.execute(
-        "SELECT id, title, format, thumbnail_url, image_prompts FROM curated_posts "
+        "SELECT * FROM curated_posts "
         "WHERE status='scheduled' ORDER BY id ASC LIMIT 1"
     ).fetchone()
     if not row:

@@ -103,10 +103,139 @@ class NoFalseSerpClaimTests(unittest.TestCase):
         self.assertIn("serp_evidence_malformed_ignored", report["reasons"])
 
     def test_well_formed_serp_evidence_is_measured(self):
-        evidence = {"query": "비접촉폭행", "overlap_ratio": 0.3, "top_results": ["a", "b"]}
+        evidence = {
+            "query": "비접촉폭행",
+            "overlap_ratio": 0.3,
+            "top_results": ["https://search.example/a", "https://search.example/b"],
+            "provenance": "manual_serp_review:2026-08-20",
+            "observed_at": "2026-08-20T09:00:00+00:00",
+        }
         report = preflight.evaluate_candidate(_candidate(), [], serp_evidence=evidence)
         self.assertEqual(report["serp_overlap"]["status"], "measured")
         self.assertEqual(report["serp_overlap"]["overlap_ratio"], 0.3)
+        self.assertEqual(report["serp_overlap"]["provenance"], "manual_serp_review:2026-08-20")
+        self.assertEqual(report["serp_overlap"]["observed_at"], "2026-08-20T09:00:00+00:00")
+        self.assertEqual(
+            report["serp_overlap"]["top_results"],
+            ["https://search.example/a", "https://search.example/b"],
+        )
+
+    def test_serp_evidence_without_optional_top_results_is_still_measured(self):
+        evidence = {
+            "query": "비접촉폭행",
+            "overlap_ratio": 0.5,
+            "provenance": "manual_serp_review:2026-08-20",
+            "observed_at": "2026-08-20T09:00:00+00:00",
+        }
+        report = preflight.evaluate_candidate(_candidate(), [], serp_evidence=evidence)
+        self.assertEqual(report["serp_overlap"]["status"], "measured")
+        self.assertEqual(report["serp_overlap"]["top_results"], [])
+
+    def _base_evidence(self, **overrides):
+        base = {
+            "query": "비접촉폭행",
+            "overlap_ratio": 0.3,
+            "provenance": "manual_serp_review:2026-08-20",
+            "observed_at": "2026-08-20T09:00:00+00:00",
+        }
+        base.update(overrides)
+        return base
+
+    def test_empty_query_is_not_measured(self):
+        report = preflight.evaluate_candidate(
+            _candidate(), [], serp_evidence=self._base_evidence(query="   ")
+        )
+        self.assertEqual(report["serp_overlap"]["status"], "not_measured")
+        self.assertIn("serp_evidence_malformed_ignored", report["reasons"])
+
+    def test_missing_provenance_is_not_measured(self):
+        evidence = self._base_evidence()
+        del evidence["provenance"]
+        report = preflight.evaluate_candidate(_candidate(), [], serp_evidence=evidence)
+        self.assertEqual(report["serp_overlap"]["status"], "not_measured")
+        self.assertIn("serp_evidence_malformed_ignored", report["reasons"])
+
+    def test_empty_provenance_is_not_measured(self):
+        report = preflight.evaluate_candidate(
+            _candidate(), [], serp_evidence=self._base_evidence(provenance="  ")
+        )
+        self.assertEqual(report["serp_overlap"]["status"], "not_measured")
+
+    def test_missing_observed_at_is_not_measured(self):
+        evidence = self._base_evidence()
+        del evidence["observed_at"]
+        report = preflight.evaluate_candidate(_candidate(), [], serp_evidence=evidence)
+        self.assertEqual(report["serp_overlap"]["status"], "not_measured")
+
+    def test_empty_observed_at_is_not_measured(self):
+        report = preflight.evaluate_candidate(
+            _candidate(), [], serp_evidence=self._base_evidence(observed_at="")
+        )
+        self.assertEqual(report["serp_overlap"]["status"], "not_measured")
+
+    def test_overlap_ratio_out_of_range_is_not_measured(self):
+        for bad in (-0.01, 1.01, 2, -5):
+            with self.subTest(bad=bad):
+                report = preflight.evaluate_candidate(
+                    _candidate(), [], serp_evidence=self._base_evidence(overlap_ratio=bad)
+                )
+                self.assertEqual(report["serp_overlap"]["status"], "not_measured")
+
+    def test_overlap_ratio_boundary_values_are_measured(self):
+        for ok in (0, 0.0, 1, 1.0, 0.5):
+            with self.subTest(ok=ok):
+                report = preflight.evaluate_candidate(
+                    _candidate(), [], serp_evidence=self._base_evidence(overlap_ratio=ok)
+                )
+                self.assertEqual(report["serp_overlap"]["status"], "measured")
+
+    def test_non_numeric_overlap_ratio_is_not_measured(self):
+        for bad in ("0.3", None, [0.3], {"v": 0.3}):
+            with self.subTest(bad=bad):
+                report = preflight.evaluate_candidate(
+                    _candidate(), [], serp_evidence=self._base_evidence(overlap_ratio=bad)
+                )
+                self.assertEqual(report["serp_overlap"]["status"], "not_measured")
+
+    def test_boolean_overlap_ratio_is_not_measured(self):
+        report = preflight.evaluate_candidate(
+            _candidate(), [], serp_evidence=self._base_evidence(overlap_ratio=True)
+        )
+        self.assertEqual(report["serp_overlap"]["status"], "not_measured")
+
+    def test_non_finite_overlap_ratio_is_not_measured(self):
+        for bad in (float("nan"), float("inf"), float("-inf")):
+            with self.subTest(bad=bad):
+                report = preflight.evaluate_candidate(
+                    _candidate(), [], serp_evidence=self._base_evidence(overlap_ratio=bad)
+                )
+                self.assertEqual(report["serp_overlap"]["status"], "not_measured")
+
+    def test_top_results_not_a_list_is_not_measured(self):
+        report = preflight.evaluate_candidate(
+            _candidate(), [], serp_evidence=self._base_evidence(top_results="https://example.com/a")
+        )
+        self.assertEqual(report["serp_overlap"]["status"], "not_measured")
+
+    def test_top_results_with_non_string_items_is_not_measured(self):
+        report = preflight.evaluate_candidate(
+            _candidate(), [], serp_evidence=self._base_evidence(top_results=["https://example.com/a", 42])
+        )
+        self.assertEqual(report["serp_overlap"]["status"], "not_measured")
+
+    def test_top_results_with_blank_items_is_not_measured(self):
+        report = preflight.evaluate_candidate(
+            _candidate(), [], serp_evidence=self._base_evidence(top_results=["https://example.com/a", "  "])
+        )
+        self.assertEqual(report["serp_overlap"]["status"], "not_measured")
+
+    def test_self_asserted_status_cannot_override_validation(self):
+        """호출자가 status/measured 를 직접 자기보고해도 유효성 검증을 통과하지 못하면 무시된다."""
+        evidence = self._base_evidence()
+        del evidence["provenance"]
+        evidence["status"] = "measured"  # 자기보고 시도 — 무시되어야 함
+        report = preflight.evaluate_candidate(_candidate(), [], serp_evidence=evidence)
+        self.assertEqual(report["serp_overlap"]["status"], "not_measured")
 
 
 class OverlapCandidateTests(unittest.TestCase):
@@ -127,6 +256,38 @@ class OverlapCandidateTests(unittest.TestCase):
         report = preflight.evaluate_candidate(_candidate(), corpus)
         self.assertEqual(report["status"], "block")
         self.assertIn("duplicate_title_exists", report["reasons"])
+
+
+class EqualOverlapDeterministicOrderingTests(unittest.TestCase):
+    """동률(overlap_ratio 동일) 후보의 정렬 순서는 입력 순서와 무관하게 결정적이어야 한다."""
+
+    def test_equal_overlap_ratio_order_is_stable_regardless_of_input_order(self):
+        entry_a = _corpus_entry(1, "비접촉폭행 처벌 기준", url="https://harvester.cloud/post/1/")
+        entry_b = _corpus_entry(2, "비접촉폭행 처벌 총정리", url="https://harvester.cloud/post/2/")
+
+        report_forward = preflight.evaluate_candidate(_candidate(), [entry_a, entry_b])
+        report_reversed = preflight.evaluate_candidate(_candidate(), [entry_b, entry_a])
+
+        ids_forward = [c["id"] for c in report_forward["existing_content_candidates"]]
+        ids_reversed = [c["id"] for c in report_reversed["existing_content_candidates"]]
+
+        # 두 항목의 어휘 겹침 비율이 동일함을 전제로 한다 — 실제로 동률인지 확인.
+        ratios = {c["id"]: c["overlap_ratio"] for c in report_forward["existing_content_candidates"]}
+        self.assertEqual(ratios[1], ratios[2])
+
+        self.assertEqual(ids_forward, ids_reversed)
+        self.assertEqual(ids_forward, sorted(ids_forward))
+
+    def test_equal_overlap_ratio_internal_link_suggestions_are_deterministic(self):
+        entry_a = _corpus_entry(5, "비접촉폭행 처벌 기준", url="https://harvester.cloud/post/5/")
+        entry_b = _corpus_entry(3, "비접촉폭행 처벌 총정리", url="https://harvester.cloud/post/3/")
+
+        report_forward = preflight.evaluate_candidate(_candidate(), [entry_a, entry_b])
+        report_reversed = preflight.evaluate_candidate(_candidate(), [entry_b, entry_a])
+
+        ids_forward = [s["id"] for s in report_forward["internal_link_suggestions"]]
+        ids_reversed = [s["id"] for s in report_reversed["internal_link_suggestions"]]
+        self.assertEqual(ids_forward, ids_reversed)
 
 
 class InternalLinkExistenceAndLimitTests(unittest.TestCase):

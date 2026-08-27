@@ -155,5 +155,137 @@ class SeoPreflightIntegrationTests(unittest.TestCase):
         self.assertFalse(audit["blocked"])
 
 
+class RealisticSchemaMetaDescriptionTests(unittest.TestCase):
+    """실제 curated_posts 스키마(pipeline/legal_news/db/schema.sql) 기준 회귀 테스트.
+
+    비축(scheduled) 후보를 꺼내는 SELECT 가 meta_description 을 누락하면,
+    실제 스키마에 값이 있어도 프리플라이트 후보는 항상 빈 문자열을 받는다
+    (회귀 버그). 이 테스트는 실제 프로덕션 스키마로 DB 를 만들어 그 버그를
+    잡아낸다.
+    """
+
+    SCHEMA_PATH = ROOT / "pipeline" / "legal_news" / "db" / "schema.sql"
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        tmpdir = Path(self._tmp.name)
+        self.db_path = tmpdir / "legal_news.db"
+        with sqlite3.connect(self.db_path) as c:
+            c.executescript(self.SCHEMA_PATH.read_text(encoding="utf-8"))
+
+        self._patches = [
+            mock.patch.object(publish, "DB_PATH", self.db_path),
+            mock.patch.object(publish, "load_env_files", lambda: None),
+            mock.patch.object(publish, "notify", lambda *a, **k: None),
+        ]
+        for p in self._patches:
+            p.start()
+            self.addCleanup(p.stop)
+
+    def _insert_scheduled(self, cid: int, title: str, meta_description: str) -> None:
+        with sqlite3.connect(self.db_path) as c:
+            c.execute(
+                "INSERT INTO curated_posts"
+                "(id,title,meta_description,content_md,content_html,status,format) "
+                "VALUES (?,?,?,?,?, 'scheduled', 'news')",
+                (cid, title, meta_description, "본문", "<p>본문</p>"),
+            )
+            c.commit()
+
+    def _insert_published(self, cid: int, title: str, meta_description: str) -> None:
+        with sqlite3.connect(self.db_path) as c:
+            c.execute(
+                "INSERT INTO curated_posts"
+                "(id,title,meta_description,content_md,content_html,status,format,published_at) "
+                "VALUES (?,?,?,?,?, 'published', 'news', datetime('now'))",
+                (cid, title, meta_description, "본문", "<p>본문</p>"),
+            )
+            c.commit()
+
+    def _run_main(self, subprocess_calls, argv=None):
+        def fake_run(args, **kwargs):
+            args = list(args)
+            subprocess_calls.append(args)
+            if args[0] == sys.executable and str(publish.BUILDER) in args:
+                return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+            if str(publish.WRANGLER) in args:
+                return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+            raise AssertionError(f"unexpected subprocess.run call: {args}")
+
+        with mock.patch("subprocess.run", side_effect=fake_run), \
+             mock.patch.object(sys, "argv", ["legal-daily-publish.py"] + list(argv or [])):
+            try:
+                publish.main()
+                exited = None
+            except SystemExit as e:
+                exited = e
+        return exited
+
+    def test_scheduled_candidate_meta_description_reaches_preflight(self):
+        self._insert_scheduled(
+            10, "상속포기 신청 절차 총정리", "상속포기 신청 서류와 기한을 정리한다."
+        )
+        captured = {}
+        original = publish.seo_preflight.evaluate_candidate
+
+        def spy(candidate, existing_corpus=None, **kwargs):
+            captured["candidate"] = candidate
+            return original(candidate, existing_corpus, **kwargs)
+
+        with mock.patch.object(publish.seo_preflight, "evaluate_candidate", side_effect=spy):
+            calls = []
+            exited = self._run_main(calls)
+
+        self.assertIsNone(exited)
+        self.assertIn("candidate", captured)
+        self.assertEqual(
+            captured["candidate"]["meta_description"],
+            "상속포기 신청 서류와 기한을 정리한다.",
+        )
+
+    def test_existing_corpus_meta_description_is_fetched(self):
+        self._insert_published(1, "이혼 소송 절차 정리", "이혼 소송 접수부터 판결까지 절차를 정리한다.")
+        self._insert_scheduled(2, "상속포기 신청 절차 총정리", "상속포기 신청 서류와 기한을 정리한다.")
+
+        captured = {}
+        original = publish.seo_preflight.evaluate_candidate
+
+        def spy(candidate, existing_corpus=None, **kwargs):
+            captured["existing_corpus"] = existing_corpus
+            return original(candidate, existing_corpus, **kwargs)
+
+        with mock.patch.object(publish.seo_preflight, "evaluate_candidate", side_effect=spy):
+            calls = []
+            self._run_main(calls, argv=["--force"])
+
+        corpus_by_id = {e["id"]: e for e in captured["existing_corpus"]}
+        self.assertEqual(
+            corpus_by_id[1]["meta_description"],
+            "이혼 소송 접수부터 판결까지 절차를 정리한다.",
+        )
+
+    def test_existing_corpus_order_is_deterministic_regardless_of_insertion_order(self):
+        # id 를 내림차순으로 삽입해도 조회 순서는 항상 id 오름차순이어야 한다.
+        self._insert_published(30, "이혼 소송 절차 정리", "")
+        self._insert_published(10, "상속포기 신청 절차", "")
+        self._insert_published(20, "부동산 매매 계약서 작성", "")
+        self._insert_scheduled(99, "상속포기 신청 절차 총정리", "")
+
+        captured = {}
+        original = publish.seo_preflight.evaluate_candidate
+
+        def spy(candidate, existing_corpus=None, **kwargs):
+            captured["existing_corpus"] = existing_corpus
+            return original(candidate, existing_corpus, **kwargs)
+
+        with mock.patch.object(publish.seo_preflight, "evaluate_candidate", side_effect=spy):
+            calls = []
+            self._run_main(calls, argv=["--force"])
+
+        ids = [e["id"] for e in captured["existing_corpus"]]
+        self.assertEqual(ids, sorted(ids))
+
+
 if __name__ == "__main__":
     unittest.main()

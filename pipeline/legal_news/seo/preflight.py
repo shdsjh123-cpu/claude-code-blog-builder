@@ -22,6 +22,7 @@ search_intent/information_gain 은 현재 생성 파이프라인이 아직 채�
 
 from __future__ import annotations
 
+import math
 import re
 from datetime import datetime, timezone
 
@@ -49,6 +50,53 @@ def _now_iso():
     return datetime.now(timezone.utc).isoformat()
 
 
+def _tie_break_key(entry_id):
+    """정렬 tie-breaker 키 — 숫자 id 는 숫자로, 그 외는 문자열로 비교해 항상 결정적이게 한다."""
+    if isinstance(entry_id, (int, float)) and not isinstance(entry_id, bool):
+        return (0, entry_id, "")
+    return (1, 0, str(entry_id))
+
+
+def _is_finite_number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def _is_nonempty_str(value):
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _valid_top_results(top_results):
+    """있다면 공개 결과 식별자/URL 문자열 리스트여야 한다(없어도 됨)."""
+    if top_results is None:
+        return True
+    if not isinstance(top_results, list):
+        return False
+    return all(_is_nonempty_str(r) for r in top_results)
+
+
+def _validate_serp_evidence(evidence):
+    """실측 SERP 근거의 형태·값·출처를 엄격히 검증한다.
+
+    호출자의 자기보고(예: status="measured" 직접 주입)는 절대 신뢰하지 않고,
+    query/overlap_ratio/provenance/observed_at 이 모두 유효할 때만 통과시킨다.
+    """
+    if not isinstance(evidence, dict):
+        return False
+    if not _is_nonempty_str(evidence.get("query")):
+        return False
+    if not _is_finite_number(evidence.get("overlap_ratio")):
+        return False
+    if not (0 <= evidence["overlap_ratio"] <= 1):
+        return False
+    if not _is_nonempty_str(evidence.get("provenance")):
+        return False
+    if not _is_nonempty_str(evidence.get("observed_at")):
+        return False
+    if "top_results" in evidence and not _valid_top_results(evidence.get("top_results")):
+        return False
+    return True
+
+
 def evaluate_candidate(
     candidate,
     existing_corpus=None,
@@ -64,8 +112,12 @@ def evaluate_candidate(
       information_gain (있다면): {"claim": str, "evidence": [str, ...]}
     existing_corpus: [{"id", "title", "meta_description"?, "url"?}, ...]
       url 이 없는 항목은 internal-link 제안 대상에서 제외된다(존재 미확인 링크 금지).
-    serp_evidence: 실측 SERP 근거가 있을 때만 명시적으로 전달. {"query","overlap_ratio",...}
-      형태를 갖추지 못하면 무시되고 'not_measured' 로 유지된다.
+    serp_evidence: 실측 SERP 근거가 있을 때만 명시적으로 전달.
+      {"query": 비공백 str, "overlap_ratio": [0,1] 유한 실수, "provenance": 비공백 str,
+       "observed_at": 비공백 str, "top_results": (선택) 공개 결과 식별자/URL 문자열 리스트}
+      이 형태·값·범위를 모두 만족해야 'measured' 로 인정된다. 하나라도 결측/타입
+      불일치/범위초과면(자기보고 status 주입 포함) 전부 무시되고 'not_measured' 로
+      유지되며 warnings 에 'serp_evidence_malformed_ignored' 가 남는다.
     """
     existing_corpus = existing_corpus or []
     title = (candidate.get("title") or "").strip()
@@ -99,7 +151,9 @@ def evaluate_candidate(
         e_tokens = _tokens(etitle) | _tokens(entry.get("meta_description"))
         ratio = _overlap_ratio(cand_tokens, e_tokens)
         scored.append((ratio, entry))
-    scored.sort(key=lambda pair: -pair[0])
+    # 동률(overlap_ratio 동일) 후보는 입력 순서에 기대지 않고 id 를 명시적
+    # tie-breaker 로 삼아 항상 같은 순서로 정렬한다(결정적).
+    scored.sort(key=lambda pair: (-pair[0], _tie_break_key(pair[1].get("id"))))
 
     existing_content_candidates = [
         {
@@ -122,12 +176,14 @@ def evaluate_candidate(
 
     serp_overlap = {"status": "not_measured"}
     if serp_evidence is not None:
-        if isinstance(serp_evidence, dict) and "query" in serp_evidence and "overlap_ratio" in serp_evidence:
+        if _validate_serp_evidence(serp_evidence):
             serp_overlap = {
                 "status": "measured",
                 "query": serp_evidence["query"],
                 "overlap_ratio": serp_evidence["overlap_ratio"],
-                "top_results": serp_evidence.get("top_results", []),
+                "provenance": serp_evidence["provenance"],
+                "observed_at": serp_evidence["observed_at"],
+                "top_results": list(serp_evidence.get("top_results") or []),
             }
         else:
             warnings.append("serp_evidence_malformed_ignored")

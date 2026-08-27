@@ -317,8 +317,9 @@ def lawyer_initial(name):
 # ─────────────────────────────────────────────────────────
 # SEO/GEO 구조화 데이터 헬퍼 (2026-08-04)
 #   구글 리치결과 + 네이버 스마트블록 + AI 브리핑 인용 대응.
-#   - author 를 Organization → Person(변호사 실명) 으로 승격 (E-E-A-T)
-#   - citation/isBasedOn 으로 원본 블로그를 기계가독 출처로 명시
+#   - author 는 Organization(이 글을 재해설·발행한 독립 미디어) 로 유지 — 원본을
+#     쓴 변호사는 저자가 아니다(아래 citation/isBasedOn 참조).
+#   - citation/isBasedOn 으로 원본 블로그(변호사)를 기계가독 출처로 명시
 #   - Q&A 본문이면 FAQPage 를 @graph 에 동시 발행 (AI 답변 인용 단위)
 #   - BreadcrumbList 로 카테고리 경로 노출
 # ─────────────────────────────────────────────────────────
