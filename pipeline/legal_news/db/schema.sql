@@ -90,3 +90,17 @@ CREATE TABLE IF NOT EXISTS runs (
   error TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_runs_job_started ON runs(job, started_at DESC);
+
+-- SEO 프리플라이트 감사 기록 — pipeline/legal_news/seo/{preflight,audit_store}.py 참조.
+-- audit_store.py 가 최초 기록 시 idempotent 하게 이 테이블을 만들기도 하므로,
+-- 여기 있는 정의는 정식 migrate() 경로에서의 문서화 목적을 겸한다.
+CREATE TABLE IF NOT EXISTS seo_preflight_audits (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  curated_post_id INTEGER,
+  mode TEXT NOT NULL,
+  status TEXT NOT NULL,
+  blocked INTEGER NOT NULL,
+  report_json TEXT NOT NULL,
+  created_at TEXT DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_seo_preflight_audits_post ON seo_preflight_audits(curated_post_id, id DESC);

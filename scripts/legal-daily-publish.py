@@ -31,6 +31,10 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from pipeline.legal_news.seo import audit_store as seo_audit_store  # noqa: E402
+from pipeline.legal_news.seo import preflight as seo_preflight  # noqa: E402
+
 # DB 는 iCloud 밖(로컬)에 둔다. iCloud 안 SQLite 는 용량압박 시 -wal/-shm 이 퇴거(dataless)되어
 # 'disk I/O error' 로 죽고, 이후 launchd 가 exit 0 으로 위장해 무음 중단된다 (2026-07-28~08-01 6일 실증).
 DB_PATH = Path(os.getenv("LEGAL_NEWS_DB", Path.home() / "automation" / "blog-db" / "legal_news.db"))
@@ -38,6 +42,73 @@ BUILDER = ROOT / "public_site" / "legal_insight" / "builder.py"
 WRANGLER = Path.home() / ".npm-global" / "bin" / "wrangler"
 SITE_URL = "https://harvester.cloud"
 LOW_STOCK_THRESHOLD = 7
+
+# SEO 프리플라이트 게이트 모드 — 기본은 shadow(관찰만, 절대 차단하지 않음).
+# enforce 로 바꾸면 결정적 블로커(예: information_gain 근거 결측)에서만 fail-closed.
+# docs/seo-preflight.md 참조 — search_intent/information_gain 은 아직 생성
+# 파이프라인이 채우지 않는 선택 필드라, enforce 전환 전에는 그 필드를 채우는
+# 별도 작업(Keyword Exposure Net/GSC 연동)이 선행돼야 한다.
+SEO_PREFLIGHT_MODE = os.getenv("SEO_PREFLIGHT_MODE", "shadow").strip().lower()
+
+
+def _build_seo_candidate(row: dict) -> dict:
+    """curated_posts 행 → 프리플라이트 후보 dict.
+
+    search_intent/information_gain 은 현재 스키마·생성기가 채우지 않는 선택
+    필드라 거의 항상 결측이다 — shadow 모드에서는 그래서 관찰만 하고 절대
+    발행을 막지 않는다. Keyword Exposure Net/GSC 연동이 채워주면 enforce
+    전환이 가능해진다.
+    """
+    return {
+        "title": row.get("title") or "",
+        "meta_description": row.get("meta_description") or "",
+        "search_intent": row.get("search_intent"),
+        "information_gain": row.get("information_gain"),
+    }
+
+
+def _fetch_existing_corpus(conn: sqlite3.Connection, exclude_id: int) -> list[dict]:
+    """이미 발행된(published) 다른 글들 — 존재가 보장된 URL만 internal-link 후보로 노출.
+
+    SELECT * 를 쓰는 이유: meta_description 은 선택적으로 없을 수도 있는
+    최소 스키마(예: 옛 테스트 DB)에서도 이 조회가 깨지지 않아야 하기 때문.
+    """
+    rows = conn.execute(
+        "SELECT * FROM curated_posts WHERE status='published' AND id != ?",
+        (exclude_id,),
+    ).fetchall()
+    out = []
+    for r in rows:
+        d = dict(r)
+        out.append({
+            "id": d["id"],
+            "title": d["title"],
+            "meta_description": d.get("meta_description") or "",
+            "url": f"{SITE_URL}/post/{d['id']}/",
+        })
+    return out
+
+
+def run_seo_preflight(conn: sqlite3.Connection, row: dict, cid: int, title: str) -> bool:
+    """발행 전 SEO 프리플라이트 실행 + 감사 기록. True 면 (enforce 차단으로) 발행을 중단해야 한다.
+
+    shadow(기본): 관찰·기록만 — 절대 발행을 막지 않는다.
+    enforce: 결정적 블로커가 있을 때만 발행을 막는다(모델 자기보고 아님).
+    """
+    candidate = _build_seo_candidate(row)
+    existing_corpus = _fetch_existing_corpus(conn, exclude_id=cid)
+    report = seo_preflight.evaluate_candidate(candidate, existing_corpus)
+    decision = seo_preflight.gate_decision(report, mode=SEO_PREFLIGHT_MODE)
+    seo_audit_store.record_audit(DB_PATH, cid, decision["mode"], decision["blocked"], report)
+    print(f"ℹ️ SEO preflight[{decision['mode']}]: status={report['status']} reasons={report['reasons']}")
+    if decision["blocked"]:
+        print(f"⛔ SEO 프리플라이트(enforce) 차단 — curated #{cid} «{title}»: {report['reasons']}")
+        notify(
+            f"⚠️ [법률맛집] SEO 프리플라이트 차단(enforce) — curated #{cid} «{title}». "
+            f"reasons={report['reasons']}"
+        )
+        return True
+    return False
 
 
 def load_env_files() -> None:
@@ -154,6 +225,13 @@ def main() -> None:
         ).fetchone()["n"]
         print(f"(dry-run — 비축 {remaining}편)")
         return
+
+    # 1.5) SEO 프리플라이트 — shadow(기본)는 관찰·기록만, enforce 는 결정적
+    #      블로커에서만 fail-closed. 상태는 변경 전이므로 차단 시 아무 롤백도
+    #      필요 없다(비축 큐에 그대로 남는다).
+    if run_seo_preflight(conn, dict(row), cid, title):
+        conn.close()
+        sys.exit("❌ seo preflight blocked (enforce)")
 
     # 2) 발행 전환
     # published_at 은 localtime(KST) 으로 저장 — '오늘 이미 발행?' 체크(date('now','localtime'))와

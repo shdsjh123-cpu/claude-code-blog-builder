@@ -110,6 +110,39 @@ OPERATOR = {
     "founded": "2026-05",
 }
 
+_OPERATOR_LABELS = [
+    ("name", "상호"), ("rep", "대표"), ("biz_no", "사업자등록번호"),
+    ("email", "이메일"), ("phone", "전화"), ("address", "주소"), ("founded", "개설"),
+]
+
+
+def _operator_value(key):
+    """확정된 값만 반환 — placeholder("...미입력")는 공개 페이지에 절대 노출하지 않는다."""
+    v = OPERATOR.get(key) or ""
+    return None if (not v or "미입력" in v) else v
+
+
+def _operator_bizno_suffix():
+    v = _operator_value("biz_no")
+    return f" / 사업자등록번호 {esc(v)}" if v else ""
+
+
+def _operator_info_rows_html():
+    """사업자정보 표 — 값이 확정된 항목만 행으로 렌더링."""
+    rows = []
+    for i, (key, label) in enumerate(_OPERATOR_LABELS):
+        v = _operator_value(key)
+        if v is None:
+            continue
+        border = "" if i == len(_OPERATOR_LABELS) - 1 else "border-bottom:1px solid #C8BFA6; "
+        rows.append(
+            f'<tr><td style="padding:8px 12px; {border}width:180px; '
+            f'color:var(--c-muted, #807763);">{esc(label)}</td>'
+            f'<td style="padding:8px 12px; {border}">{esc(v)}</td></tr>'
+        )
+    return "\n".join(rows)
+
+
 # 본 사이트가 큐레이션하는 변호사 — 본인 블로그 운영 책임은 각자에게.
 LAWYERS_PUBLIC = [
     {"name": "신민호 변호사", "blog": "https://blog.naver.com/justlawit",  "firm": "법무법인 저스트"},
@@ -290,19 +323,6 @@ def lawyer_initial(name):
 #   - BreadcrumbList 로 카테고리 경로 노출
 # ─────────────────────────────────────────────────────────
 
-# 변호사별 전문 영역 — Person.knowsAbout (E-E-A-T 신호)
-LAWYER_EXPERTISE = {
-    "shinminho":    ["형사변호", "상고심", "손해배상", "명예훼손", "기업법무"],
-    "kwon-woosang": ["형사변호", "음주운전", "의료분쟁", "교통사고", "채권추심"],
-    "kim-kyungin":  ["부동산", "상속", "노동", "조세", "집합건물"],
-}
-LAWYER_JOBTITLE = {
-    "shinminho": "변호사",
-    "kwon-woosang": "변호사",
-    "kim-kyungin": "변호사·공인회계사",
-}
-
-
 def _qa_pairs(html_str):
     """본문에서 질문형 헤딩(h3) + 뒤따르는 단락을 (질문, 답변) 쌍으로 추출.
 
@@ -328,34 +348,6 @@ def _qa_pairs(html_str):
         if head and len(answer) >= 20:
             pairs.append((head, answer))
     return pairs
-
-
-def _person_authors(sources, lawyers):
-    """cluster 원본에 참여한 변호사 → schema.org Person 배열.
-
-    원본이 없으면(cluster 미연결) 전체 변호사 3인을 fallback 으로 쓴다.
-    Person.url 을 원본 블로그로 두어 저자 실체를 검증 가능하게 만든다.
-    """
-    by_slug = {lw["slug"]: lw for lw in lawyers}
-    slugs = []
-    for s in sources or []:
-        if s["lawyer_slug"] not in slugs:
-            slugs.append(s["lawyer_slug"])
-    if not slugs:
-        slugs = [lw["slug"] for lw in lawyers]
-    out = []
-    for sl in slugs:
-        lw = by_slug.get(sl)
-        if not lw:
-            continue
-        out.append({
-            "@type": "Person",
-            "name": lw["display_name"],
-            "jobTitle": LAWYER_JOBTITLE.get(sl, "변호사"),
-            "url": lw["blog_url"],
-            "knowsAbout": LAWYER_EXPERTISE.get(sl, []),
-        })
-    return out
 
 
 def _breadcrumb(fmt, title, canonical_full):
@@ -548,10 +540,15 @@ def page_wrap(title, body, active_nav=None, extra_head="", base_path="",
 """
 
 
+def _thumb_alt(title):
+    """썸네일 alt 텍스트 — 제목을 그대로 서술하는 사실 기반 설명 한 번, 키워드 반복 없음."""
+    return f"{title} 대표 이미지 — {SITE_NAME}"
+
+
 def card_html(p, base_path=""):
     thumb = p.get("thumbnail_url") or ""
     img_tag = (
-        f'<img class="card-thumb" src="{esc(thumb)}" alt="" loading="lazy">'
+        f'<img class="card-thumb" src="{esc(thumb)}" alt="{esc(_thumb_alt(p["title"]))}" loading="lazy">'
         if thumb else '<div class="card-thumb"></div>'
     )
     return f"""<a class="card" href="{base_path}post/{p['id']}/">
@@ -568,7 +565,7 @@ def card_html(p, base_path=""):
 def hero_html(p, base_path=""):
     thumb = p.get("thumbnail_url") or ""
     img_tag = (
-        f'<img class="hero-thumb" src="{esc(thumb)}" alt="">'
+        f'<img class="hero-thumb" src="{esc(thumb)}" alt="{esc(_thumb_alt(p["title"]))}">'
         if thumb else '<div class="hero-thumb"></div>'
     )
     return f"""<a class="hero-card" href="{base_path}post/{p['id']}/">
@@ -645,7 +642,7 @@ def build_about():
     body = f'''<main class="about-wrap" style="max-width:760px; margin:48px auto; padding:0 24px;">
       <header style="margin-bottom:36px;">
         <div style="font-family:Georgia,serif; font-size:11px; letter-spacing:0.3em; color:var(--c-muted, #807763); text-transform:uppercase; margin-bottom:8px;">About</div>
-        <h1 style="font-size:32px; font-weight:500; letter-spacing:-0.02em; margin-bottom:14px;">{esc(SITE_NAME)}는 독립 큐레이션 미디어입니다</h1>
+        <h1 style="font-size:32px; font-weight:500; letter-spacing:-0.02em; margin-bottom:14px;">{esc(SITE_NAME)}은 독립 큐레이션 미디어입니다</h1>
         <p style="font-size:15px; color:var(--c-ink-2, #3A3A3A); line-height:1.7;">
           변호사 3인의 공개 블로그를 미디어 시점에서 재해설·큐레이션합니다.
           변호사 광고 대행이 아니며, 운영비는 운영자 자체 비용으로 부담합니다.
@@ -655,8 +652,8 @@ def build_about():
       <section style="margin-bottom:36px; padding:24px; border:1px solid #C8BFA6; background:#F8F2DF;">
         <h2 style="font-size:18px; font-weight:600; margin-bottom:14px;">미디어 정체성 5문장</h2>
         <ol style="padding-left:22px; line-height:1.8; font-size:14px;">
-          <li>{esc(SITE_NAME)}는 신민호·김경인·권우상 변호사의 공개 블로그를 미디어 시점에서 재해설·큐레이션하는 독립 미디어입니다.</li>
-          <li>운영: {esc(OPERATOR['name'])} (대표 {esc(OPERATOR['rep'])} / 사업자등록번호 {esc(OPERATOR['biz_no'])} / 이메일 {esc(OPERATOR['email'])}).</li>
+          <li>{esc(SITE_NAME)}은 신민호·김경인·권우상 변호사의 공개 블로그를 미디어 시점에서 재해설·큐레이션하는 독립 미디어입니다.</li>
+          <li>운영: {esc(OPERATOR['name'])} (대표 {esc(OPERATOR['rep'])}{_operator_bizno_suffix()} / 이메일 {esc(OPERATOR['email'])}).</li>
           <li>본 사이트는 위 변호사들로부터 사이트 운영 대가를 수수하지 않으며 운영자 자체 비용으로 운영됩니다.</li>
           <li>각 글의 원본 출처는 본문 상단에 명시되며 변호사 블로그로의 외부 링크는 <code style="background:rgba(0,0,0,0.05); padding:1px 5px; border-radius:2px;">rel="nofollow"</code> 처리됩니다.</li>
           <li>본 사이트의 모든 콘텐츠는 일반 정보 제공 목적이며 법률 자문이 아닙니다. 광고 규정에 따른 광고 책임은 각 변호사 본인 블로그 운영자에게 귀속됩니다.</li>
@@ -693,13 +690,7 @@ def build_about():
         <h2 style="font-size:18px; font-weight:600; margin-bottom:14px;">사업자정보</h2>
         <table style="width:100%; border-collapse:collapse; font-size:13.5px;">
           <tbody>
-            <tr><td style="padding:8px 12px; border-bottom:1px solid #C8BFA6; width:180px; color:var(--c-muted, #807763);">상호</td><td style="padding:8px 12px; border-bottom:1px solid #C8BFA6;">{esc(OPERATOR['name'])}</td></tr>
-            <tr><td style="padding:8px 12px; border-bottom:1px solid #C8BFA6; color:var(--c-muted, #807763);">대표</td><td style="padding:8px 12px; border-bottom:1px solid #C8BFA6;">{esc(OPERATOR['rep'])}</td></tr>
-            <tr><td style="padding:8px 12px; border-bottom:1px solid #C8BFA6; color:var(--c-muted, #807763);">사업자등록번호</td><td style="padding:8px 12px; border-bottom:1px solid #C8BFA6;">{esc(OPERATOR['biz_no'])}</td></tr>
-            <tr><td style="padding:8px 12px; border-bottom:1px solid #C8BFA6; color:var(--c-muted, #807763);">이메일</td><td style="padding:8px 12px; border-bottom:1px solid #C8BFA6;">{esc(OPERATOR['email'])}</td></tr>
-            <tr><td style="padding:8px 12px; border-bottom:1px solid #C8BFA6; color:var(--c-muted, #807763);">전화</td><td style="padding:8px 12px; border-bottom:1px solid #C8BFA6;">{esc(OPERATOR['phone'])}</td></tr>
-            <tr><td style="padding:8px 12px; border-bottom:1px solid #C8BFA6; color:var(--c-muted, #807763);">주소</td><td style="padding:8px 12px; border-bottom:1px solid #C8BFA6;">{esc(OPERATOR['address'])}</td></tr>
-            <tr><td style="padding:8px 12px; color:var(--c-muted, #807763);">개설</td><td style="padding:8px 12px;">{esc(OPERATOR['founded'])}</td></tr>
+            {_operator_info_rows_html()}
           </tbody>
         </table>
       </section>
@@ -840,7 +831,7 @@ def build_post(p, all_posts, lawyers):
     </section>''' if related else ""
 
     thumb = p.get("thumbnail_url") or ""
-    hero_img = f'<img class="post-hero-img" src="{esc(thumb)}" alt="">' if thumb else ""
+    hero_img = f'<img class="post-hero-img" src="{esc(thumb)}" alt="{esc(_thumb_alt(p["title"]))}">' if thumb else ""
 
     share_script = """
 <script>
@@ -905,8 +896,13 @@ document.addEventListener('DOMContentLoaded',()=>{
         "image": p.get("thumbnail_url") or SITE_OG_IMAGE,
         "datePublished": published,
         "dateModified": modified,
-        # E-E-A-T: 저자를 사이트가 아니라 원본을 쓴 변호사(Person)로 명시.
-        "author": _person_authors(sources, lawyers),
+        # 저자(author)는 이 글을 실제로 재해설·발행한 독립 미디어(법률맛집/하베스터)다.
+        # 원본을 쓴 변호사는 저자가 아니라 아래 citation/isBasedOn 의 인용 출처일 뿐이다.
+        "author": {
+            "@type": "Organization",
+            "name": SITE_NAME,
+            "url": SITE_URL,
+        },
         "publisher": {
             "@type": "Organization",
             "name": SITE_NAME,
