@@ -58,9 +58,12 @@
    확장한다 — 지금은 이 저장소 범위 밖.
 2. 실제 SERP 겹침을 측정할 수 있는 소스(예: 하베스터의 **Keyword Exposure
    Net** 자체 랭킹 관측, 또는 Google Search Console API 연동)가 준비되면,
-   `serp_evidence={"query": ..., "overlap_ratio": ..., "top_results": [...]}`
-   형태로 `evaluate_candidate()` 에 넘긴다 — 형식을 갖추지 못한 값은 무시되고
-   `not_measured` 로 유지되므로, 실측이 아니면 절대 실측인 척하지 않는다.
+   `serp_evidence={"query": ..., "overlap_ratio": ..., "top_results": [...],
+   "provenance": "KEYWORD_EXPOSURE_NET|GSC", "observed_at": "ISO-8601"}`
+   형태로 `evaluate_candidate()` 에 넘긴다. `query`·`provenance`·`observed_at`은
+   비어 있지 않아야 하고 `overlap_ratio`는 유한한 0~1 숫자여야 한다. 형식을
+   갖추지 못한 값은 무시되고 `not_measured`로 유지되므로, 실측이 아니면 절대
+   실측인 척하지 않는다.
 3. 이 두 입력이 안정적으로 채워진 뒤에야 `SEO_PREFLIGHT_MODE=enforce` 로
    운영 전환을 검토한다. 그 전에 enforce 로 켜면 모든 후보가 근거 결측으로
    막히는 게 정상 동작이다(fail-closed).
