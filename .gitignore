@@ -22,6 +22,23 @@ output/
 node_modules/
 npm-debug.log*
 
+# Python / generated runtime artifacts
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+*.egg-info/
+
+# harvester.cloud local build/deploy state
+public_site/legal_insight/dist/
+public_site/legal_insight/.wrangler/
+*.db
+*.sqlite
+*.sqlite3
+
 # OS
 .DS_Store
 Thumbs.db
